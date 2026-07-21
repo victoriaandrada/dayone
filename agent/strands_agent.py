@@ -200,7 +200,7 @@ def main() -> None:
         f"the data and then generate_onboarding_plan to produce a detailed step by step plan in Markdown. Show me the checklist."
     )
     result = agent(prompt)
-    print(result)
+    # print(result)
 
     if not args.chat:
         return
@@ -225,8 +225,8 @@ def main() -> None:
             f"Employee context: name='{args.employee}', email='{args.email}', "
             f"profile='{args.profile}', project='{args.project}'.\n"
             f"User message: {user_message}\n"
-            "If this requires a write tool, explain your intended action first and "
-            "request confirmation before completing it."
+            # "If this requires a write tool, explain your intended action first and "
+            # "request confirmation before completing it."
         )
         turn_result = agent(turn_prompt)
         print(f"agent> {turn_result}")
