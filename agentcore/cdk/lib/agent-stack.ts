@@ -969,42 +969,17 @@ def handler(event, context):
     }
 
     // ========================================================================
-    // Resource Policy for X-Ray Transaction Search
-    // ========================================================================
-
-    if (config.enableXrayDelivery) {
-      new logs.CfnResourcePolicy(this, 'XRayTracingPolicy', {
-      policyName: 'AgentCoreTracingPolicy',
-      policyDocument: JSON.stringify({
-        Version: '2012-10-17',
-        Statement: [
-          {
-            Sid: 'TransactionSearchXRayAccess',
-            Effect: 'Allow',
-            Principal: {
-              Service: 'xray.amazonaws.com',
-            },
-            Action: 'logs:PutLogEvents',
-            Resource: [
-              `arn:aws:logs:${this.region}:${this.account}:log-group:aws/spans:*`,
-              `arn:aws:logs:${this.region}:${this.account}:log-group:/aws/application-signals/data:*`,
-            ],
-            Condition: {
-              ArnLike: {
-                'aws:SourceArn': `arn:aws:xray:${this.region}:${this.account}:*`,
-              },
-              StringEquals: {
-                'aws:SourceAccount': this.account,
-              },
-            },
-          },
-        ],
-      }),
-      });
-    }
-
-    // ========================================================================
     // Enable X-Ray Transaction Search and Sampling (Lambda-backed custom resource)
+    //
+    // The transaction-search resource policy ('AgentCoreTracingPolicy') is an
+    // account+region-scoped singleton, not an app-scoped resource: CloudWatch
+    // Logs allows only one resource policy per name per account, and this one
+    // authorizes the xray.amazonaws.com service account-wide. A plain
+    // CfnResourcePolicy fails with "already exists" on every redeploy after
+    // the first (or when a previous deploy created it and rolled back
+    // elsewhere), regardless of APP_NAME. It's managed here instead, via the
+    // idempotent logs:PutResourcePolicy API (create-or-update, no CFN
+    // ownership check) rather than declared as a stack-owned resource.
     // ========================================================================
 
     if (config.enableXrayDelivery) {
@@ -1047,7 +1022,40 @@ def handler(event, context):
             results['Sampling'] = 'Set to 100%'
         except Exception as e:
             results['Sampling'] = f'Warning: {str(e)}'
-        
+
+        try:
+            logs_client = boto3.client('logs')
+            policy_document = json.dumps({
+                'Version': '2012-10-17',
+                'Statement': [
+                    {
+                        'Sid': 'TransactionSearchXRayAccess',
+                        'Effect': 'Allow',
+                        'Principal': {'Service': 'xray.amazonaws.com'},
+                        'Action': 'logs:PutLogEvents',
+                        'Resource': [
+                            'arn:aws:logs:${this.region}:${this.account}:log-group:aws/spans:*',
+                            'arn:aws:logs:${this.region}:${this.account}:log-group:/aws/application-signals/data:*',
+                        ],
+                        'Condition': {
+                            'ArnLike': {
+                                'aws:SourceArn': 'arn:aws:xray:${this.region}:${this.account}:*',
+                            },
+                            'StringEquals': {
+                                'aws:SourceAccount': '${this.account}',
+                            },
+                        },
+                    },
+                ],
+            })
+            logs_client.put_resource_policy(
+                policyName='AgentCoreTracingPolicy',
+                policyDocument=policy_document,
+            )
+            results['ResourcePolicy'] = 'Applied'
+        except Exception as e:
+            results['ResourcePolicy'] = f'Warning: {str(e)}'
+
         print(f"Results: {json.dumps(results)}")
         cfnresponse.send(event, context, cfnresponse.SUCCESS, results)
         

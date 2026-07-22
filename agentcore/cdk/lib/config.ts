@@ -133,7 +133,7 @@ function getEnvNumberOrDefault(envVar: string, defaultValue: number): number {
  * Note: deploymentMode is set dynamically from CDK context in bin/app.ts
  */
 // Extract appName first so all other defaults can reference it
-const appName = getEnvOrDefault("APP_NAME", "htmx-chatapp-iv");
+const appName = getEnvOrDefault("APP_NAME", "htmx-chatapp-iava");
 
 export const config: AppConfig = {
   // Base configuration

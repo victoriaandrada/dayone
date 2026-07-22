@@ -122,7 +122,39 @@ fi
 # Change to CDK directory
 cd "$SCRIPT_DIR"
 
-APP_NAME="${APP_NAME:-htmx-chatapp}"
+APP_NAME="${APP_NAME:-htmx-chatapp-iava}"
+
+# Step 0 owns only these exact delivery resources. Do not use a prefix here:
+# other applications can have names beginning with the same APP_NAME.
+OWNED_DELIVERY_SOURCES=(
+    "${APP_NAME}-runtime-logs-source"
+    "${APP_NAME}-runtime-usage-logs-source"
+    "${APP_NAME}-runtime-traces-source"
+    "${APP_NAME}-memory-logs-source"
+    "${APP_NAME}-memory-traces-source"
+)
+
+OWNED_DELIVERY_DESTINATIONS=(
+    "${APP_NAME}-runtime-logs-destination"
+    "${APP_NAME}-runtime-traces-destination"
+    "${APP_NAME}-runtime-usage-firehose-destination"
+    "${APP_NAME}-memory-logs-destination"
+    "${APP_NAME}-memory-traces-destination"
+)
+
+contains_exact_name() {
+    local candidate="$1"
+    shift
+    local expected
+
+    for expected in "$@"; do
+        if [ "$candidate" = "$expected" ]; then
+            return 0
+        fi
+    done
+
+    return 1
+}
 
 # ============================================================================
 # STEP 0: Clean up CloudWatch Logs Deliveries (must be deleted before sources)
@@ -135,43 +167,62 @@ echo -e "${YELLOW}Deleting deliveries before sources to avoid dependency errors.
 if [ "$DRY_RUN" = true ]; then
     echo -e "${CYAN}[DRY RUN] Would delete CloudWatch Logs deliveries${NC}"
 else
-    # Get all deliveries and delete them
-    DELIVERY_IDS=$(aws logs describe-deliveries --region "$AWS_REGION" --query 'deliveries[*].id' --output text 2>/dev/null || echo "")
-    
-    if [ -n "$DELIVERY_IDS" ] && [ "$DELIVERY_IDS" != "None" ]; then
-        for DELIVERY_ID in $DELIVERY_IDS; do
+    # Delete only deliveries connected to this application's exact sources.
+    DELIVERIES=$(aws logs describe-deliveries \
+        --region "$AWS_REGION" \
+        --query 'deliveries[].[id,deliverySourceName]' \
+        --output text 2>/dev/null || echo "")
+
+    DELETED_DELIVERY=false
+    while IFS=$'\t' read -r DELIVERY_ID SOURCE_NAME; do
+        [ -n "$DELIVERY_ID" ] || continue
+        if contains_exact_name "$SOURCE_NAME" "${OWNED_DELIVERY_SOURCES[@]}"; then
             echo -e "${YELLOW}Deleting delivery: $DELIVERY_ID${NC}"
             aws logs delete-delivery --id "$DELIVERY_ID" --region "$AWS_REGION" 2>/dev/null || true
-        done
-        echo -e "${GREEN}Deliveries deleted${NC}"
+            DELETED_DELIVERY=true
+        fi
+    done <<< "$DELIVERIES"
+
+    if [ "$DELETED_DELIVERY" = true ]; then
+        echo -e "${GREEN}Owned deliveries deleted${NC}"
     else
-        echo -e "${GREEN}No deliveries found to delete${NC}"
+        echo -e "${GREEN}No owned deliveries found to delete${NC}"
     fi
-    
-    # Also delete delivery sources (they may block deletion too)
+
+    # Also delete only this application's exact delivery sources.
     DELIVERY_SOURCES=$(aws logs describe-delivery-sources --region "$AWS_REGION" --query 'deliverySources[*].name' --output text 2>/dev/null || echo "")
-    
-    if [ -n "$DELIVERY_SOURCES" ] && [ "$DELIVERY_SOURCES" != "None" ]; then
-        for SOURCE_NAME in $DELIVERY_SOURCES; do
+
+    DELETED_SOURCE=false
+    for SOURCE_NAME in $DELIVERY_SOURCES; do
+        if contains_exact_name "$SOURCE_NAME" "${OWNED_DELIVERY_SOURCES[@]}"; then
             echo -e "${YELLOW}Deleting delivery source: $SOURCE_NAME${NC}"
             aws logs delete-delivery-source --name "$SOURCE_NAME" --region "$AWS_REGION" 2>/dev/null || true
-        done
-        echo -e "${GREEN}Delivery sources deleted${NC}"
+            DELETED_SOURCE=true
+        fi
+    done
+
+    if [ "$DELETED_SOURCE" = true ]; then
+        echo -e "${GREEN}Owned delivery sources deleted${NC}"
     else
-        echo -e "${GREEN}No delivery sources found to delete${NC}"
+        echo -e "${GREEN}No owned delivery sources found to delete${NC}"
     fi
-    
-    # Delete delivery destinations too
+
+    # Delete only this application's exact delivery destinations too.
     DELIVERY_DESTS=$(aws logs describe-delivery-destinations --region "$AWS_REGION" --query 'deliveryDestinations[*].name' --output text 2>/dev/null || echo "")
-    
-    if [ -n "$DELIVERY_DESTS" ] && [ "$DELIVERY_DESTS" != "None" ]; then
-        for DEST_NAME in $DELIVERY_DESTS; do
+
+    DELETED_DEST=false
+    for DEST_NAME in $DELIVERY_DESTS; do
+        if contains_exact_name "$DEST_NAME" "${OWNED_DELIVERY_DESTINATIONS[@]}"; then
             echo -e "${YELLOW}Deleting delivery destination: $DEST_NAME${NC}"
             aws logs delete-delivery-destination --name "$DEST_NAME" --region "$AWS_REGION" 2>/dev/null || true
-        done
-        echo -e "${GREEN}Delivery destinations deleted${NC}"
+            DELETED_DEST=true
+        fi
+    done
+
+    if [ "$DELETED_DEST" = true ]; then
+        echo -e "${GREEN}Owned delivery destinations deleted${NC}"
     else
-        echo -e "${GREEN}No delivery destinations found to delete${NC}"
+        echo -e "${GREEN}No owned delivery destinations found to delete${NC}"
     fi
 fi
 
@@ -186,7 +237,7 @@ echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━�
 
 # CDK will handle the reverse dependency order automatically
 # Stacks are destroyed in reverse order:
-# 1. ChatApp (depends on Foundation, Agent)
+# 1. Backoffice (depends on Foundation, Agent)
 # 2. Agent (depends on Bedrock)
 # 3. Foundation, Bedrock (no dependencies)
 
@@ -199,7 +250,7 @@ else
     echo -e "${YELLOW}Destroying all stacks (this may take 10-15 minutes)...${NC}"
     echo ""
     echo -e "${YELLOW}Stack destruction order:${NC}"
-    echo "  1. ${APP_NAME}-ChatApp (ECS Express Mode)"
+    echo "  1. ${APP_NAME}-Backoffice (ECS Express Mode)"
     echo "  2. ${APP_NAME}-Agent (ECR, CodeBuild, Runtime, Observability)"
     echo "  3. ${APP_NAME}-Bedrock (Guardrail, Knowledge Base, Memory)"
     echo "  4. ${APP_NAME}-Foundation (Cognito, DynamoDB, IAM, Secrets)"
@@ -256,10 +307,13 @@ fi
 echo -e "${YELLOW}Cleaning up CloudWatch log groups...${NC}"
 
 LOG_GROUP_PREFIXES=(
+    "/aws/codebuild/${APP_NAME}"
     "/aws/lambda/${APP_NAME}"
     "/ecs/${APP_NAME}"
-    "/aws/vendedlogs/bedrock-agentcore"
-    "/aws/bedrock-agentcore/runtimes"
+    "/aws/kinesisfirehose/${APP_NAME}"
+    "/aws/vendedlogs/bedrock-agentcore/memory/${APP_NAME}"
+    "/aws/vendedlogs/bedrock-agentcore/runtime/${APP_NAME}"
+    "/aws/bedrock-agentcore/runtimes/${APP_NAME}"
 )
 
 for PREFIX in "${LOG_GROUP_PREFIXES[@]}"; do
@@ -303,7 +357,7 @@ if [ "$DRY_RUN" = true ]; then
     echo -e "${CYAN}Run without --dry-run to perform actual cleanup.${NC}"
 else
     echo -e "${CYAN}Summary of destroyed resources:${NC}"
-    echo "  - ChatApp (ECS Express Mode, ECR, CodeBuild, S3 source bucket)"
+    echo "  - Backoffice (ECS Express Mode, ECR, CodeBuild, S3 source bucket)"
     echo "  - Agent (ECR, CodeBuild, CfnRuntime, Observability)"
     echo "  - Bedrock (Guardrail, Knowledge Base, Memory)"
     echo "  - Foundation (Cognito, DynamoDB, IAM roles, Secrets)"

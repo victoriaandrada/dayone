@@ -19,7 +19,7 @@ NC='\033[0m' # No Color
 AWS_REGION="${AWS_REGION:-us-east-1}"
 # Keep this aligned with the CDK app default. Override with APP_NAME for a
 # differently named deployment.
-APP_NAME="${APP_NAME:-htmx-chatapp-iv}"
+APP_NAME="${APP_NAME:-htmx-chatapp-iava}"
 POOL_NAME="${APP_NAME}-users"
 ADMIN_GROUP_NAME="Admin"
 
