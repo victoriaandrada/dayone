@@ -36,14 +36,14 @@ AWS_PROFILE=""
 TARGET="ecs"
 SKIP_BUILD=false
 WAIT=false
-APP_NAME="htmx-chatapp"
+APP_NAME="${APP_NAME:-htmx-chatapp-iava}"
 
 # ECS configuration
-ECS_SERVICE_NAME="htmx-chatapp-express"
+ECS_SERVICE_NAME="${APP_NAME}-express"
 ECS_CODEBUILD_PROJECT="${APP_NAME}-chatapp-ecs-build"
 
 # Lambda configuration
-LAMBDA_FUNCTION_NAME="htmx-chatapp-lambda"
+LAMBDA_FUNCTION_NAME="${APP_NAME}-lambda"
 LAMBDA_CODEBUILD_PROJECT="${APP_NAME}-chatapp-lambda-build"
 
 # Parse arguments

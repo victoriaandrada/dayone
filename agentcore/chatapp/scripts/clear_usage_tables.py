@@ -19,19 +19,21 @@ Usage:
   # Actually delete (irreversible) - prompts for confirmation
   python clear_usage_tables.py --region us-west-2 --profile <your-profile> --execute
 
-  # Target specific tables (defaults to both)
-  python clear_usage_tables.py --tables htmx-chatapp-usage-records --execute
+  # Target specific tables (defaults to both, using APP_NAME)
+  python clear_usage_tables.py --tables htmx-chatapp-iava-usage-records --execute
 """
 
 import argparse
+import os
 import sys
 
 import boto3
 from botocore.exceptions import ClientError
 
+APP_NAME = os.environ.get("APP_NAME", "htmx-chatapp-iava")
 DEFAULT_TABLES = [
-    "htmx-chatapp-usage-records",
-    "htmx-chatapp-runtime-usage",
+    f"{APP_NAME}-usage-records",
+    f"{APP_NAME}-runtime-usage",
 ]
 
 

@@ -10,6 +10,7 @@
 #   --enable-xray-delivery  Enable account-level X-Ray trace delivery (default: disabled)
 #   --skip-chatapp       Deploy Foundation + Bedrock + Agent only (skip ChatApp)
 #   --dry-run            Show what would be deployed without deploying
+#   -y, --yes            Skip the existing-stack confirmation prompt (for CI/non-interactive use)
 #   -h, --help           Show this help message
 
 set -e
@@ -35,6 +36,7 @@ INGRESS_MODE="furl"
 ENABLE_XRAY_DELIVERY=false
 SKIP_CHATAPP=false
 DRY_RUN=false
+ASSUME_YES=false
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -68,6 +70,10 @@ while [[ $# -gt 0 ]]; do
             DRY_RUN=true
             shift
             ;;
+        -y|--yes)
+            ASSUME_YES=true
+            shift
+            ;;
         -h|--help)
             echo "Usage: ./deploy-all.sh [options]"
             echo ""
@@ -78,6 +84,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --enable-xray-delivery  Enable account-level X-Ray trace delivery (default: disabled)"
             echo "  --skip-chatapp       Deploy Foundation + Bedrock + Agent only (skip ChatApp)"
             echo "  --dry-run            Show what would be deployed without deploying"
+            echo "  -y, --yes            Skip the existing-stack confirmation prompt"
             echo "  -h, --help           Show this help message"
             echo ""
             echo "Ingress Modes:"
@@ -135,7 +142,7 @@ cd "$SCRIPT_DIR"
 
 # Keep this default aligned with lib/config.ts. Override with APP_NAME when
 # deploying a differently named instance.
-APP_NAME="${APP_NAME:-htmx-chatapp-iv}"
+APP_NAME="${APP_NAME:-htmx-chatapp-iava}"
 
 # ============================================================================
 # STEP 1: Install dependencies and build
@@ -235,6 +242,65 @@ npx cdk synth --quiet || echo -e "${YELLOW}Note: cdk-nag reported findings (chec
 echo -e "${GREEN}Synthesis complete${NC}"
 
 # ============================================================================
+# STEP 3b: Check whether stacks with this APP_NAME already exist
+# CDK deploy treats a stack name match in the target account/region as "this
+# is my stack" and updates it in place — it will NOT warn you if someone else
+# in a shared account already deployed under the same name. This check surfaces
+# any existing stacks so you can confirm they're actually yours before
+# continuing (e.g. a legitimate re-deploy of your own stack is fine to confirm;
+# an unfamiliar CreationTime/status means STOP and pick a different APP_NAME).
+# ============================================================================
+echo ""
+echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+echo -e "${BLUE}Step 3b: Check for existing stacks named '${APP_NAME}-*'${NC}"
+echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+
+EXISTING_STACKS_FOUND=false
+for STACK_SUFFIX in Foundation Bedrock Agent ChatApp; do
+    STACK_NAME="${APP_NAME}-${STACK_SUFFIX}"
+    STACK_INFO=$(aws cloudformation describe-stacks \
+        --stack-name "$STACK_NAME" \
+        --region "$AWS_REGION" \
+        --query 'Stacks[0].[StackStatus,CreationTime,LastUpdatedTime]' \
+        --output text 2>/dev/null || echo "")
+
+    if [ -n "$STACK_INFO" ]; then
+        EXISTING_STACKS_FOUND=true
+        echo -e "${YELLOW}Found existing stack: ${STACK_NAME}${NC}"
+        echo "  Status / Created / Last updated: $STACK_INFO"
+    fi
+done
+
+if [ "$EXISTING_STACKS_FOUND" = true ]; then
+    echo ""
+    echo -e "${YELLOW}One or more stacks named '${APP_NAME}-*' already exist in this account/region.${NC}"
+    echo -e "${YELLOW}If these are YOUR stacks from a previous deploy, it's safe to continue.${NC}"
+    echo -e "${YELLOW}If you don't recognize the creation time, someone else may be using this${NC}"
+    echo -e "${YELLOW}name (e.g. in a shared workshop account) — deploying now would overwrite${NC}"
+    echo -e "${YELLOW}their resources. Re-run with a different APP_NAME instead if unsure.${NC}"
+    echo ""
+
+    if [ "$DRY_RUN" = true ]; then
+        echo -e "${CYAN}[DRY RUN] Would prompt for confirmation here${NC}"
+    elif [ "$ASSUME_YES" = true ]; then
+        echo -e "${CYAN}--yes passed, continuing without prompting${NC}"
+    elif [ ! -t 0 ]; then
+        echo -e "${RED}Non-interactive shell and existing stacks were found. Re-run with --yes${NC}"
+        echo -e "${RED}to confirm these are your stacks, or use a different APP_NAME.${NC}"
+        exit 1
+    else
+        read -p "Continue deploying as '${APP_NAME}'? [y/N] " -n 1 -r CONFIRM
+        echo ""
+        if [[ ! "$CONFIRM" =~ ^[Yy]$ ]]; then
+            echo -e "${RED}Aborted. Set APP_NAME to a different value and try again.${NC}"
+            exit 1
+        fi
+    fi
+else
+    echo -e "${GREEN}No existing stacks found for '${APP_NAME}-*' — safe to deploy${NC}"
+fi
+
+# ============================================================================
 # STEP 4: Deploy all stacks
 # CDK automatically deploys stacks in dependency order:
 # Foundation → Bedrock → Agent → ChatApp
@@ -294,15 +360,16 @@ else
     SOURCE_BUCKET="${APP_NAME}-build-source-${AWS_ACCOUNT_ID}-${AWS_REGION}"
 
     echo -e "${YELLOW}Triggering agent CodeBuild: ${BUILD_PROJECT}${NC}"
-    BUILD_ID=$(aws codebuild start-build \
+    # `if ! VAR=$(cmd) || ...; then` keeps this exempt from `set -e` (a bare
+    # assignment would otherwise abort the script on failure before the
+    # error message below ever runs — see the UpdateAgentRuntime fix below).
+    if ! BUILD_ID=$(aws codebuild start-build \
         --project-name "$BUILD_PROJECT" \
         --source-type-override S3 \
         --source-location-override "${SOURCE_BUCKET}/agent-source/" \
         --region "$AWS_REGION" \
         --query 'build.id' \
-        --output text 2>&1)
-
-    if [ $? -ne 0 ] || [ -z "$BUILD_ID" ] || [ "$BUILD_ID" = "None" ]; then
+        --output text 2>&1) || [ -z "$BUILD_ID" ] || [ "$BUILD_ID" = "None" ]; then
         echo -e "${RED}Failed to start CodeBuild: ${BUILD_ID}${NC}"
     else
         echo -e "${GREEN}CodeBuild started: ${BUILD_ID}${NC}"
@@ -310,11 +377,14 @@ else
 
         # Wait for build (up to 10 minutes)
         for i in {1..40}; do
+            # `|| BUILD_STATUS="UNKNOWN"` keeps a transient API failure from
+            # tripping `set -e` mid-loop; it just falls through to the
+            # catch-all case below and retries on the next iteration.
             BUILD_STATUS=$(aws codebuild batch-get-builds \
                 --ids "$BUILD_ID" \
                 --region "$AWS_REGION" \
                 --query 'builds[0].buildStatus' \
-                --output text 2>/dev/null)
+                --output text 2>/dev/null) || BUILD_STATUS="UNKNOWN"
 
             case "$BUILD_STATUS" in
                 SUCCEEDED)
@@ -348,12 +418,15 @@ else
         RUNTIME_ID="${RUNTIME_ARN##*/}"
         echo -e "${YELLOW}Refreshing AgentCore Runtime: ${RUNTIME_ID}${NC}"
 
-        EXISTING=$(aws bedrock-agentcore-control get-agent-runtime \
+        # `if VAR=$(cmd); then` (rather than a bare assignment followed by a
+        # separate `if [ $? -eq 0 ]`) is required here: under `set -e`, a bare
+        # `VAR=$(cmd)` assignment aborts the whole script the instant `cmd`
+        # fails, before the error-handling branch below it ever runs. Using
+        # the assignment as the `if` condition is exempt from that.
+        if EXISTING=$(aws bedrock-agentcore-control get-agent-runtime \
             --agent-runtime-id "$RUNTIME_ID" \
             --region "$AWS_REGION" \
-            --output json 2>/dev/null)
-
-        if [ -n "$EXISTING" ]; then
+            --output json 2>&1); then
             ROLE_ARN=$(echo "$EXISTING" | jq -r '.roleArn // ""')
             NETWORK_CFG=$(echo "$EXISTING" | jq -c '.networkConfiguration // {"networkMode":"PUBLIC"}')
             PROTOCOL_CFG=$(echo "$EXISTING" | jq -c '.protocolConfiguration // {"serverProtocol":"HTTP"}')
@@ -363,7 +436,7 @@ else
             if [ -n "$CONTAINER_URI" ] && [ "$CONTAINER_URI" != "null" ]; then
                 ARTIFACT=$(jq -n --arg uri "$CONTAINER_URI" '{containerConfiguration:{containerUri:$uri}}')
 
-                UPDATE_OUTPUT=$(aws bedrock-agentcore-control update-agent-runtime \
+                if UPDATE_OUTPUT=$(aws bedrock-agentcore-control update-agent-runtime \
                     --agent-runtime-id "$RUNTIME_ID" \
                     --agent-runtime-artifact "$ARTIFACT" \
                     --role-arn "$ROLE_ARN" \
@@ -372,9 +445,7 @@ else
                     --environment-variables "$ENV_VARS" \
                     --region "$AWS_REGION" \
                     --query 'agentRuntimeVersion' \
-                    --output text 2>&1)
-
-                if [ $? -eq 0 ]; then
+                    --output text 2>&1); then
                     echo -e "${GREEN}AgentCore Runtime updated to version ${UPDATE_OUTPUT} (image re-pull triggered)${NC}"
                 else
                     echo -e "${RED}UpdateAgentRuntime failed: ${UPDATE_OUTPUT}${NC}"
@@ -382,6 +453,7 @@ else
             fi
         else
             echo -e "${RED}Failed to fetch runtime config — skipping refresh${NC}"
+            echo -e "${RED}${EXISTING}${NC}"
         fi
     else
         echo -e "${YELLOW}Skipping runtime refresh (build did not succeed)${NC}"

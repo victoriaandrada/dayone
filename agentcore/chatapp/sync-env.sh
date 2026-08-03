@@ -25,7 +25,7 @@ CDK_DIR="$(dirname "$SCRIPT_DIR")/cdk"
 # Default configuration
 AWS_REGION="${AWS_REGION:-us-east-1}"
 DEV_MODE=false
-APP_NAME="${APP_NAME:-htmx-chatapp-iv}"
+APP_NAME="${APP_NAME:-htmx-chatapp-iava}"
 SECRET_NAME="${SECRET_NAME:-${APP_NAME}/appconfig}"
 PROFILE_OVERRIDE=""
 
